@@ -43,8 +43,10 @@ RETRY_SECONDS = 600
 # Both batteries are 13 cells in series; watt-hours are taken at their nominal voltage.
 NOMINAL_V = 13 * 3.6
 # Energy between two readings counts as the ride's only if the scooter spent at most
-# this long awake but not riding (stops mid-ride count). Charging, and the external
-# battery refilling the internal one, keep it awake for hours and drain it.
+# this long awake but not riding (stops mid-ride count): a longer gap means the
+# battery also drained while parked and awake, so the drop can't be blamed on the
+# ride. Time on the charger is excluded, since that keeps it awake without draining
+# (see on_charger in record()).
 MAX_IDLE_AWAKE_H = 1.5
 # The add-on external battery, found by decoding the Segway app's traffic; the internal pack is 0x07.
 EXTERNAL_BOARD = 0x06
@@ -306,14 +308,18 @@ def record(con: sqlite3.Connection, values: dict, min_km: float, outing=None):
         dt = riding_s - prev[1] if riding_s is not None and prev[1] is not None else None
         # The scooter keeps no trip start time; wheel time back from arrival is the best estimate.
         start, end, energy = None, combined, None
-        before, after = charge(json.loads(prev[2]) if prev[2] else None), charge(values.get("snapshot"))
+        prev_reg = json.loads(prev[2]) if prev[2] else {}
+        before, after = charge(prev_reg), charge(values.get("snapshot"))
         if before and after:
             # A charge between readings is always to full on both batteries, so the ride started at 100%.
             if after[0] > before[0]:
                 before = (after[1], after[1])
             start = round(100 * before[0] / before[1])
-            idle = idle_awake(json.loads(prev[2]) if prev[2] else None, values.get("snapshot"))
-            if idle is not None and idle <= MAX_IDLE_AWAKE_H:
+            # Plugged in, the scooter stays awake for hours without draining, so a long
+            # awake-but-not-riding gap only hides idle drain when it wasn't on the charger.
+            on_charger = prev_reg.get("Charger connected") == 1
+            idle = idle_awake(prev_reg, values.get("snapshot"))
+            if on_charger or (idle is not None and idle <= MAX_IDLE_AWAKE_H):
                 energy = round((before[0] - after[0]) / 1000 * NOMINAL_V) or None
         started_at, ended_at, elapsed = now - (dt or 0), now, None
         # Only an outing that began after the last reading describes this distance.
