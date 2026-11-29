@@ -89,31 +89,6 @@ async def find(target: str, timeout: float):
     )
 
 
-async def read_register(client, board, reg, tries=3) -> bytes:
-    """Reads of a parked scooter sometimes go unanswered, so retry a couple of times."""
-    for attempt in range(tries):
-        try:
-            return await client.read_register(board, reg.index, reg.length)
-        except Exception:
-            if attempt == tries - 1:
-                raise
-            await asyncio.sleep(0.5)
-
-
-async def read_values(client: NinebotV2Client) -> dict:
-    values = {}
-    for key in WANTED:
-        reg = REGISTERS[key]
-        try:
-            raw = await read_register(client, BOARD_VCU, reg)
-            values[key] = reg.unpack(raw) * reg.scale
-        except Exception as err:
-            log.debug("Could not read %s: %s", key, err)
-    if "Total mileage" not in values:
-        raise RuntimeError("Scooter authenticated but did not return the odometer")
-    return values
-
-
 def scaled(reg, raw: bytes):
     value = reg.unpack(raw)
     if isinstance(value, (int, float)) and reg.scale != 1:
@@ -121,12 +96,50 @@ def scaled(reg, raw: bytes):
     return value
 
 
+async def read_value(client, board, reg, tries=3):
+    """Read a register's scaled value, retrying a failed or a garbled read.
+
+    A parked scooter sometimes doesn't answer, and a register can also answer
+    with a value that is plainly wrong (a state of charge of 1530). Both get a
+    couple of retries; when the register has a plausibility check and the value
+    fails it, that counts as a bad read. If every attempt is off, the last value
+    is kept so the raw record still shows what the register said.
+    """
+    value = None
+    for attempt in range(tries):
+        try:
+            raw = await client.read_register(board, reg.index, reg.length)
+        except Exception:
+            if attempt == tries - 1:
+                raise
+            await asyncio.sleep(0.5)
+            continue
+        value = scaled(reg, raw)
+        if reg.plausible is None or reg.plausible(value):
+            return value
+        await asyncio.sleep(0.5)
+    return value
+
+
+async def read_values(client: NinebotV2Client) -> dict:
+    values = {}
+    for key in WANTED:
+        reg = REGISTERS[key]
+        try:
+            values[key] = await read_value(client, BOARD_VCU, reg)
+        except Exception as err:
+            log.debug("Could not read %s: %s", key, err)
+    if "Total mileage" not in values:
+        raise RuntimeError("Scooter authenticated but did not return the odometer")
+    return values
+
+
 async def read_board(client, board, registers, snapshot, prefix="") -> int:
     """Read what answers into snapshot; return how many registers didn't."""
     missed = 0
     for reg in registers:
         try:
-            snapshot[prefix + reg.key] = scaled(reg, await read_register(client, board, reg))
+            snapshot[prefix + reg.key] = await read_value(client, board, reg)
         except Exception as err:
             missed += 1
             log.debug("No %s%s: %s", prefix, reg.key, err)

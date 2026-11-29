@@ -822,6 +822,9 @@ class V2Register:
     # A fixed set of named states. The names are translation keys; any other
     # value the unpacker passes through shows as unknown.
     options: tuple[str, ...] | None = None
+    # When set, a read that comes back outside this predicate is treated as a
+    # garbled read and retried. None means the value is always accepted.
+    plausible: Callable[[Any], bool] | None = None
 
 
 # Kick scooters (Max G3 and relatives). Every entry here was confirmed by
@@ -831,6 +834,13 @@ class V2Register:
 # reading that happened to look plausible; a discharge from 89 % to 46 % moved
 # the pack 52.9 V -> 47.6 V and left both registers at 5132, so they are static
 # and were removed. Registers 0x43-0x48 appear to be a constant block.
+
+
+def _plausible(lo: float, hi: float) -> Callable[[Any], bool]:
+    """A plausibility check: a read value is believable only within [lo, hi]."""
+    return lambda value: value is not None and lo <= value <= hi
+
+
 V2_VCU_REGISTERS: tuple[V2Register, ...] = (
     V2Register(
         key="Battery",
@@ -840,6 +850,7 @@ V2_VCU_REGISTERS: tuple[V2Register, ...] = (
         unit="%",
         device_class="battery",
         primary=True,
+        plausible=_plausible(0, 100),
     ),
     # Read as u32: a u16 wraps at 6553.5 km, and 0x63 reads zero, which is what
     # the high word of a u32 looks like at 1189 km.
@@ -910,6 +921,7 @@ V2_VCU_REGISTERS: tuple[V2Register, ...] = (
         scale=0.1,
         unit="\u00b0C",
         device_class="temperature",
+        plausible=_plausible(-30, 80),
     ),
     # Two charger bits that are easy to mistake for each other, separated on an
     # F3 by sweeping the board with the charger in and out and then re-reading
@@ -1002,6 +1014,7 @@ V2_BMS_REGISTERS: tuple[V2Register, ...] = (
         unit="V",
         device_class="voltage",
         primary=True,
+        plausible=_plausible(30, 60),
     ),
     # Signed: positive while charging, about -0.06 A sitting idle.
     V2Register(
@@ -1013,6 +1026,7 @@ V2_BMS_REGISTERS: tuple[V2Register, ...] = (
         unit="A",
         device_class="current",
         primary=True,
+        plausible=_plausible(-50, 50),
     ),
     V2Register(
         key="Remaining capacity",
@@ -1022,6 +1036,7 @@ V2_BMS_REGISTERS: tuple[V2Register, ...] = (
         scale=10,
         unit="mAh",
         primary=True,
+        plausible=_plausible(0, 100000),
     ),
     V2Register(
         key="Full capacity",
@@ -1030,6 +1045,7 @@ V2_BMS_REGISTERS: tuple[V2Register, ...] = (
         unpack=_u16,
         scale=10,
         unit="mAh",
+        plausible=_plausible(0, 100000),
     ),
     # The pack's own state of charge, which need not agree with the vehicle's
     # 0x55 - hence a separate name rather than a second "Battery".
@@ -1040,6 +1056,7 @@ V2_BMS_REGISTERS: tuple[V2Register, ...] = (
         unpack=_u16,
         unit="%",
         device_class="battery",
+        plausible=_plausible(0, 100),
     ),
     # The app's battery maintenance setting: 80..100 in steps of 5.
     V2Register(
@@ -1048,6 +1065,7 @@ V2_BMS_REGISTERS: tuple[V2Register, ...] = (
         length=2,
         unpack=_u16,
         unit="%",
+        plausible=_plausible(0, 100),
     ),
     # 0xF9 is [temperature u16, state of charge u8, state of health u8]. The
     # first two duplicate registers above, so only the health byte is taken.
@@ -1057,6 +1075,7 @@ V2_BMS_REGISTERS: tuple[V2Register, ...] = (
         length=4,
         unpack=lambda data: data[3],
         unit="%",
+        plausible=_plausible(0, 100),
     ),
     V2Register(
         key="Battery temperature",
@@ -1065,6 +1084,7 @@ V2_BMS_REGISTERS: tuple[V2Register, ...] = (
         unpack=_max_temp,
         unit="\u00b0C",
         device_class="temperature",
+        plausible=_plausible(-30, 80),
     ),
     # Thirteen cell voltages arrive in one 26-byte read, reduced to the two
     # numbers worth watching: the spread between them is how a failing cell
@@ -1078,6 +1098,7 @@ V2_BMS_REGISTERS: tuple[V2Register, ...] = (
         scale=0.001,
         unit="V",
         device_class="voltage",
+        plausible=_plausible(2.0, 5.0),
     ),
     V2Register(
         key="Cell voltage max",
@@ -1087,6 +1108,7 @@ V2_BMS_REGISTERS: tuple[V2Register, ...] = (
         scale=0.001,
         unit="V",
         device_class="voltage",
+        plausible=_plausible(2.0, 5.0),
     ),
 )
 
