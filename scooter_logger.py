@@ -352,8 +352,12 @@ def charge(snapshot) -> tuple[int, int] | None:
         snap = snapshot or {}
         capacity = snap.get(f"{pack} Full capacity")
         remaining = snap.get(f"{pack} Remaining capacity")
-        if remaining is None and capacity and snap.get(f"{pack} State of charge") is not None:
-            remaining = round(snap[f"{pack} State of charge"] / 100 * capacity)
+        soc = snap.get(f"{pack} State of charge")
+        # A state of charge is a percent. A bad read (e.g. 1530) would otherwise
+        # inflate the remaining capacity and push the combined figure past 100%,
+        # so only a plausible percent may stand in for a missing capacity.
+        if remaining is None and capacity and soc is not None and 0 <= soc <= 100:
+            remaining = round(soc / 100 * capacity)
         if remaining is None or not capacity:
             return None
         left += remaining
